@@ -10,10 +10,27 @@ Co robi ten moduł:
   2. temperatura(r) – jak gorąca jest materia w danej odległości (profil Shakury–Sunyaeva).
   3. barwa_temperatury(T) – jaki kolor ma ciało o temperaturze T (ciało doskonale czarne,
      krzywe CIE 1931 w przybliżeniu Wymana–Sloana–Shirleya).
-  4. kolor_trafien – kolor piksela z trafień w dysk (+ ile tła prześwituje).
+  4. czynnik_g – efekty barwne: o ile zmienia się częstotliwość światła w drodze
+     od dysku do kamery (efekt Dopplera + grawitacyjne przesunięcie ku czerwieni).
+  5. kolor_trafien – kolor piksela z trafień w dysk (+ ile tła prześwituje).
 
-Na tym etapie NIE ma jeszcze efektu Dopplera ani grawitacyjnego przesunięcia ku czerwieni –
-dysk świeci tak samo z każdej strony (będzie to w etapie rozszerzeń).
+Efekty barwne (etap 4)
+----------------------
+Materia dysku krąży po orbitach kołowych (przeciwnie do wskazówek zegara, patrząc z góry,
+czyli od +z) z prędkością kątową Keplera Ω = √(M/r³). Światło, które z niej wylatuje,
+dociera do kamery z inną częstotliwością: ν_kamera = g · ν_dysk, gdzie
+
+    g = √(1 − 3M/r) / ( √(1 − 2M/r_kam) · (1 − Ω·λ) )          (M = 1/2, r_s = 1)
+
+  √(1 − 3M/r)    – zegary materii krążącej blisko dziury chodzą wolniej (grawitacja + ruch),
+  √(1 − 2M/r_kam)– kamera też stoi w polu grawitacyjnym (dla r_kam = 25 to tylko 2%),
+  1 − Ω·λ        – efekt Dopplera: λ = L_z/E to "moment pędu fotonu wokół osi z";
+                   gdy foton leci w tę samą stronę, w którą pędzi materia, λ > 0 i g > 1.
+
+Dla ciała doskonale czarnego to przesunięcie ma bardzo prostą postać: kamera widzi znowu
+widmo ciała doskonale czarnego, tylko o temperaturze T_obs = g · T (to wynika z tego, że
+I_ν / ν³ nie zmienia się wzdłuż promienia). Dlatego wystarczy pomnożyć temperaturę przez g –
+zmienia się i barwa (niebieska / czerwona), i jasność (∝ g⁴).
 """
 
 from dataclasses import dataclass
@@ -30,8 +47,9 @@ class Dysk:
     t_max: float = 5_000.0             # najwyższa temperatura dysku [K]
     nieprzezroczystosc: float = 1.0    # 1 – dysk nieprzezroczysty, 0,5 – przepuszcza połowę
     wyglad: str = "temperatura"        # "temperatura" (realistyczny) albo "szachownica" (diagnostyka)
-    ekspozycja: float = 1.5            # jak "długo naświetlamy" zdjęcie – jasność obrazu dysku
+    ekspozycja: float = 0.6            # jak "długo naświetlamy" zdjęcie – jasność obrazu dysku
     max_trafien: int = 4               # ile przecięć z dyskiem zapamiętać na promień
+    efekty: str = "pelne"              # efekty barwne: "pelne", "grawitacyjne" albo "brak"
 
 
 # =============================================================================
@@ -203,15 +221,56 @@ def na_ekran(rgb_lin, ekspozycja):
 
 
 # =============================================================================
-# 4. Kolor piksela z trafień
+# 4. Efekty barwne: przesunięcie Dopplera i grawitacyjne
 # =============================================================================
 
-def kolor_punktu(p, dysk, kamera_poz=None):
-    """Kolor (0–1) punktów dysku p (…, 3)."""
+TRYBY_EFEKTOW = ("pelne", "grawitacyjne", "brak")
+
+
+def lambda_z(x0, v0):
+    """λ = L_z / E fotonu dla promieni o warunkach początkowych (x0, v0) z kamery.
+
+    W naszym układzie pomocniczym moment pędu h = x × v jest stały, a |h| / v_∞ = b
+    (parametr zderzenia). Śledzimy promień WSTECZ, więc prawdziwy foton leci w stronę
+    przeciwną: λ = −h_z / v_∞.  λ jest stała wzdłuż całego toru.
+    """
+    x0 = np.asarray(x0, dtype=float)
+    v0 = np.asarray(v0, dtype=float)
+    h = np.cross(x0, v0)
+    r0 = np.linalg.norm(x0, axis=-1)
+    v_inf = np.sqrt(np.einsum("...i,...i", v0, v0) - np.einsum("...i,...i", h, h) / r0 ** 3)
+    return -h[..., 2] / v_inf
+
+
+def czynnik_g(r, lam, r_kam, efekty="pelne"):
+    """g = ν_kamera / ν_dysk dla trafienia w odległości r, fotonu o λ = L_z/E,
+    i kamery (nieruchomej) w odległości r_kam."""
+    r = np.asarray(r, dtype=float)
+    if efekty == "brak":
+        return np.ones_like(r)
+    kamera = np.sqrt(1.0 - fiz.R_S / r_kam)                  # √(1 − 2M/r_kam)
+    if efekty == "grawitacyjne":                              # materia stoi w miejscu
+        return np.sqrt(1.0 - fiz.R_S / r) / kamera
+    if efekty == "pelne":                                     # materia krąży: + Doppler
+        omega = np.sqrt(fiz.M / r ** 3)
+        doppler = np.maximum(1.0 - omega * np.asarray(lam, dtype=float), 1e-6)
+        return np.sqrt(1.0 - 3.0 * fiz.M / r) / (kamera * doppler)
+    raise ValueError(f"nieznany tryb efektów: {efekty!r} (pelne, grawitacyjne, brak)")
+
+
+# =============================================================================
+# 5. Kolor piksela z trafień
+# =============================================================================
+
+def kolor_punktu(p, dysk, kamera_poz=None, g=None):
+    """Kolor (0–1) punktów dysku p (…, 3). g – czynnik przesunięcia (None = brak efektów)."""
     r = np.sqrt(p[..., 0] ** 2 + p[..., 1] ** 2)
     if dysk.wyglad == "temperatura":
         y_max = jasnosc_y(dysk.t_max)[0]
-        return na_ekran(barwa_temperatury(temperatura(r, dysk)) / y_max, dysk.ekspozycja)
+        t = temperatura(r, dysk)
+        if g is not None:
+            t = t * g                                        # T_obs = g · T
+        return na_ekran(barwa_temperatury(t) / y_max, dysk.ekspozycja)
     if dysk.wyglad == "szachownica":
         return kolor_szachownicy(p, kamera_poz)
     raise ValueError(f"nieznany wygląd dysku: {dysk.wyglad!r} (temperatura, szachownica)")
@@ -236,20 +295,28 @@ def kolor_szachownicy(p, kamera_poz):
     return np.where(tyl[..., None], tyl_c, przod_c)
 
 
-def kolor_trafien(trafienia, n_trafien, dysk, kamera_poz=None):
+def kolor_trafien(trafienia, n_trafien, dysk, kamera_poz=None, lam=None, r_kam=None):
     """Łączy trafienia jednego promienia w jeden kolor.
 
     Każde trafienie oddaje część α = nieprzezroczystość swojego koloru, a przepuszcza
     (1 − α) tego, co jest dalej. Zwraca (kolor dysku, ile tła prześwituje 0–1).
+    lam, r_kam – λ = L_z/E każdego promienia i odległość kamery (do efektów barwnych);
+                 bez nich efekty barwne są wyłączone.
     """
     a = dysk.nieprzezroczystosc
     kolor = np.zeros(trafienia.shape[:-2] + (3,))
     przepuszcza = np.ones(trafienia.shape[:-2])
+    z_efektami = lam is not None and r_kam is not None and dysk.efekty != "brak"
     for k in range(trafienia.shape[-2]):
         jest = n_trafien > k
         if not np.any(jest):
             break
-        c = kolor_punktu(trafienia[..., k, :][jest], dysk, kamera_poz)
+        p = trafienia[..., k, :][jest]
+        g = None
+        if z_efektami:
+            r = np.sqrt(p[:, 0] ** 2 + p[:, 1] ** 2)
+            g = czynnik_g(r, np.broadcast_to(lam, n_trafien.shape)[jest], r_kam, dysk.efekty)
+        c = kolor_punktu(p, dysk, kamera_poz, g)
         kolor[jest] += (przepuszcza[jest] * a)[:, None] * c
         przepuszcza[jest] *= (1.0 - a)
     return kolor, przepuszcza

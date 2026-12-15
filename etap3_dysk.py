@@ -248,7 +248,7 @@ def main():
     WYNIKI.mkdir(exist_ok=True)
     start = time.perf_counter()
 
-    dysk = Dysk()                                     # realistyczny: barwy z temperatury
+    dysk = Dysk(efekty="brak", ekspozycja=1.5)        # jak w etapie 3: bez efektów barwnych
     dysk_diag = Dysk(wyglad="szachownica")            # TRYB DIAGNOSTYCZNY
     kam = kamera_glowna(args.szybko)
 

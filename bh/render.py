@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from . import physics as fiz
-from .dysk import Rejestrator, kolor_trafien, przeciecie_prostej
+from .dysk import Rejestrator, kolor_trafien, lambda_z, przeciecie_prostej
 from .kamera import promienie_kamery
 from .niebo import niebo_kolo_barw, niebo_siatka, probkuj, tekstura_gwiazd
 
@@ -50,6 +50,9 @@ def sledz_piksele(kamera, grawitacja=True, dysk=None, k=K_RENDER, max_krokow=20_
         "czas": time.perf_counter() - start,
         "za_dziura": -kamera.pozycja() / kamera.r,
         "kamera_poz": kamera.pozycja(),
+        "r_kam": kamera.r,
+        "grawitacja": grawitacja,
+        "lambda_z": lambda_z(x0, v0).reshape(ksztalt) if grawitacja else None,
     }
     if rej is not None:
         wynik.update(rej.wyniki(ksztalt))
@@ -105,7 +108,8 @@ def koloruj(wynik, niebo="gwiazdy", dysk=None):
     obraz[wynik["status"] != fiz.UCIEKL] = 0.0           # cień (i rzadkie promienie z limitem)
     if dysk is not None and "n_trafien" in wynik:
         kolor_d, przepuszcza = kolor_trafien(wynik["trafienia"], wynik["n_trafien"], dysk,
-                                             wynik.get("kamera_poz"))
+                                             wynik.get("kamera_poz"), wynik.get("lambda_z"),
+                                             wynik.get("r_kam"))
         obraz = kolor_d + przepuszcza[..., None] * obraz
     return np.clip(obraz, 0, 1)
 
@@ -198,3 +202,11 @@ def promien_okregu_na_dysku_px(wynik, R):
 def promien_okregu_na_dysku_teoria_px(kamera, R):
     """To samo ze wzoru: kąt z dokładnej całki (physics.kat_dla_promienia_dysku)."""
     return kamera.ogniskowa_px() * np.tan(fiz.kat_dla_promienia_dysku(kamera.r, R))
+
+
+def renderuj_scene(scena, szer, wys, postep=None):
+    """Renderer CPU dla obiektu Scena (bh/scena.py). Zwraca (obraz 0–1, wynik)."""
+    dysk = scena.obiekt_dysku()
+    wynik = sledz_piksele(scena.kamera(szer, wys), grawitacja=scena.grawitacja, dysk=dysk,
+                          k=scena.k, max_krokow=scena.max_krokow, postep=postep)
+    return koloruj(wynik, scena.niebo, dysk), wynik
